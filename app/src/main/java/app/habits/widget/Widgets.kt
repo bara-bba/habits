@@ -45,6 +45,7 @@ import androidx.glance.appwidget.provideContent
 import androidx.glance.appwidget.updateAll
 import androidx.glance.background
 import androidx.glance.color.ColorProvider
+import androidx.glance.unit.ColorProvider as GColorProvider
 import androidx.glance.layout.Alignment as GAlignment
 import androidx.glance.layout.Box
 import androidx.glance.layout.Column
@@ -115,7 +116,18 @@ private fun habitColor(h: Habit) = Color(HabitColors[h.colorIndex.mod(HabitColor
 
 private fun statusText(data: HabitData, h: Habit, today: LocalDate): String = when (h.type) {
     HabitType.COUNT -> "${data.count(h.id, today)}/${h.target}"
+    HabitType.LIMIT -> "${data.count(h.id, today)}/${Stats.dailyLimit(h, today)}"
     HabitType.CHECK -> if (Stats.isDone(data, h, today)) "✓" else "○"
+}
+
+private val wRed = ColorProvider(day = Color(0xFFE03E3E), night = Color(0xFFE03E3E))
+private val wWhite = ColorProvider(day = Color.White, night = Color.White)
+
+/** Row/tile background: build habits fill with their color when done; reduce habits turn red when over. */
+private fun fillFor(data: HabitData, h: Habit, today: LocalDate): GColorProvider? = when {
+    h.isLimit -> if (data.count(h.id, today) > Stats.dailyLimit(h, today)) wRed else null
+    Stats.isDone(data, h, today) -> ColorProvider(day = habitColor(h), night = habitColor(h))
+    else -> null
 }
 
 // --- "Today" list widget -------------------------------------------------------
@@ -135,7 +147,8 @@ class TodayWidget : GlanceAppWidget() {
     @androidx.compose.runtime.Composable
     private fun TodayContent(data: HabitData, today: LocalDate) {
         val habits = data.active
-        val done = habits.count { Stats.isDone(data, it, today) }
+        val build = habits.filterNot { it.isLimit }
+        val done = build.count { Stats.isDone(data, it, today) }
         Column(
             GlanceModifier.gFillMaxSize().background(wBg).cornerRadius(20.dp).gPadding(12.dp),
         ) {
@@ -145,26 +158,25 @@ class TodayWidget : GlanceAppWidget() {
             ) {
                 Text("Today", style = TextStyle(color = wText, fontSize = 16.sp, fontWeight = FontWeight.Bold),
                     modifier = GlanceModifier.defaultWeight())
-                Text("$done/${habits.size}", style = TextStyle(color = wSecondary, fontSize = 13.sp))
+                Text("$done/${build.size}", style = TextStyle(color = wSecondary, fontSize = 13.sp))
             }
             if (habits.isEmpty()) {
                 Text("Add habits in the app", style = TextStyle(color = wSecondary, fontSize = 13.sp))
             } else {
                 GlanceLazyColumn {
                     glanceItems(habits, itemId = { it.id.hashCode().toLong() }) { h ->
-                        val isDone = Stats.isDone(data, h, today)
-                        val accent = ColorProvider(day = habitColor(h), night = habitColor(h))
+                        val fill = fillFor(data, h, today)
                         GRow(
                             GlanceModifier.gFillMaxWidth().gPadding(vertical = 3.dp)
                                 .clickable(actionRunCallback<TapHabitAction>(actionParametersOf(HabitIdKey to h.id))),
                             verticalAlignment = GAlignment.CenterVertically,
                         ) {
                             GRow(
-                                GlanceModifier.gFillMaxWidth().background(if (isDone) accent else wTrack)
+                                GlanceModifier.gFillMaxWidth().background(fill ?: wTrack)
                                     .cornerRadius(10.dp).gPadding(horizontal = 10.dp, vertical = 8.dp),
                                 verticalAlignment = GAlignment.CenterVertically,
                             ) {
-                                val fg = if (isDone) ColorProvider(day = Color.White, night = Color.White) else wText
+                                val fg = if (fill != null) wWhite else wText
                                 Text(
                                     listOf(h.emoji, h.name).filter { it.isNotBlank() }.joinToString("  "),
                                     style = TextStyle(color = fg, fontSize = 14.sp, fontWeight = FontWeight.Medium),
@@ -220,20 +232,21 @@ class HabitWidget : GlanceAppWidget() {
     @androidx.compose.runtime.Composable
     private fun SingleContent(data: HabitData, h: Habit, today: LocalDate) {
         val isDone = Stats.isDone(data, h, today)
-        val accent = ColorProvider(day = habitColor(h), night = habitColor(h))
-        val fg = if (isDone) ColorProvider(day = Color.White, night = Color.White) else wText
-        val sub = if (isDone) ColorProvider(day = Color(0xDDFFFFFF), night = Color(0xDDFFFFFF)) else wSecondary
+        val fill = fillFor(data, h, today)
+        val fg = if (fill != null) wWhite else wText
+        val sub = if (fill != null) ColorProvider(day = Color(0xDDFFFFFF), night = Color(0xDDFFFFFF)) else wSecondary
         val streak = Stats.currentStreak(data, h, today)
         Column(
-            GlanceModifier.gFillMaxSize().background(if (isDone) accent else wBg).cornerRadius(20.dp).gPadding(8.dp)
+            GlanceModifier.gFillMaxSize().background(fill ?: wBg).cornerRadius(20.dp).gPadding(8.dp)
                 .clickable(actionRunCallback<TapHabitAction>(actionParametersOf(HabitIdKey to h.id))),
             horizontalAlignment = GAlignment.CenterHorizontally,
             verticalAlignment = GAlignment.CenterVertically,
         ) {
-            Text(h.emoji.ifBlank { if (isDone) "✓" else "○" }, style = TextStyle(color = fg, fontSize = 26.sp, textAlign = TextAlign.Center))
+            Text(h.emoji.ifBlank { if (h.isLimit) "${data.count(h.id, today)}" else if (isDone) "✓" else "○" }, style = TextStyle(color = fg, fontSize = 26.sp, textAlign = TextAlign.Center))
             Text(h.name, maxLines = 1, style = TextStyle(color = fg, fontSize = 12.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center))
             Spacer(GlanceModifier.height(2.dp))
             val line = when {
+                h.isLimit -> "${data.count(h.id, today)} · max ${Stats.dailyLimit(h, today)}"
                 h.type == HabitType.COUNT -> "${data.count(h.id, today)}/${h.target}"
                 !h.isDaily -> "${Stats.weekDone(data, h, today)}/${h.timesPerWeek} wk"
                 streak > 0 -> "🔥 $streak"

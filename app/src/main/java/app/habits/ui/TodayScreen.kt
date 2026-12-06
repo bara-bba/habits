@@ -64,7 +64,9 @@ fun TodayScreen(onOpen: (Habit) -> Unit, onNew: () -> Unit, onSettings: () -> Un
     val today by HabitStore.day.collectAsState()
     val n = LocalNeutrals.current
     val habits = data.active
-    val done = habits.count { Stats.isDone(data, it, today) }
+    // "Done" counts build habits only; reduce habits are about staying under, not finishing.
+    val build = habits.filterNot { it.isLimit }
+    val done = build.count { Stats.isDone(data, it, today) }
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
@@ -74,13 +76,13 @@ fun TodayScreen(onOpen: (Habit) -> Unit, onNew: () -> Unit, onSettings: () -> Un
             }
             Text(
                 today.format(DateTimeFormatter.ofPattern("EEEE d MMMM", Locale.getDefault())) +
-                    if (habits.isNotEmpty()) " · $done of ${habits.size} done" else "",
+                    if (build.isNotEmpty()) " · $done of ${build.size} done" else "",
                 style = MaterialTheme.typography.bodyMedium, color = n.secondary,
                 modifier = Modifier.padding(horizontal = 20.dp),
             )
-            if (habits.isNotEmpty()) {
+            if (build.isNotEmpty()) {
                 LinearProgressIndicator(
-                    progress = { done.toFloat() / habits.size },
+                    progress = { done.toFloat() / build.size },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp).height(4.dp).clip(CircleShape),
                     color = MaterialTheme.colorScheme.primary,
                     trackColor = n.hover,
@@ -165,6 +167,25 @@ private fun HabitRow(data: HabitData, h: Habit, today: LocalDate, onOpen: () -> 
                     if (isDone) Icon(Icons.Outlined.Check, "Done", tint = Color.White)
                 }
             }
+            HabitType.LIMIT -> {
+                val c = data.count(h.id, today)
+                val limit = Stats.dailyLimit(h, today)
+                val over = c > limit
+                Box(
+                    Modifier.height(44.dp).width(68.dp).clip(RoundedCornerShape(22.dp))
+                        .background(if (over) DangerRed else color.copy(alpha = 0.12f))
+                        .combinedClickable(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                HabitStore.tap(ctx, h.id, today)
+                            },
+                            onLongClick = { HabitStore.decrement(ctx, h.id, today) },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("$c/$limit", fontWeight = FontWeight.Bold, color = if (over) Color.White else color)
+                }
+            }
             HabitType.COUNT -> {
                 val c = data.count(h.id, today)
                 Box(
@@ -193,12 +214,8 @@ fun WeekStrip(data: HabitData, h: Habit, today: LocalDate, color: Color) {
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
         (6 downTo 0).forEach { back ->
             val d = today.minusDays(back.toLong())
-            val r = Stats.dayRatio(data, h, d)
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(
-                    Modifier.size(14.dp).clip(RoundedCornerShape(3.dp))
-                        .background(if (r > 0f) color.copy(alpha = 0.25f + 0.75f * r) else n.hover),
-                )
+                Box(Modifier.size(14.dp).clip(RoundedCornerShape(3.dp)).background(dayColor(data, h, d, color, n.hover)))
                 Text(
                     d.dayOfWeek.getDisplayName(TextStyle.NARROW, Locale.getDefault()),
                     fontSize = 9.sp, color = if (back == 0) n.text else n.tertiary,
@@ -206,4 +223,18 @@ fun WeekStrip(data: HabitData, h: Habit, today: LocalDate, color: Color) {
             }
         }
     }
+}
+
+/**
+ * Cell color for one day. Build habits: stronger = more done.
+ * Reduce habits: stronger = fewer than the limit, red = over the limit.
+ */
+fun dayColor(data: HabitData, h: Habit, d: LocalDate, color: Color, empty: Color): Color {
+    if (h.isLimit) {
+        if (d.isBefore(h.planStart) && data.count(h.id, d) == 0) return empty
+        if (data.count(h.id, d) > Stats.dailyLimit(h, d)) return DangerRed
+        return color.copy(alpha = 0.3f + 0.7f * (1f - Stats.dayRatio(data, h, d)))
+    }
+    val r = Stats.dayRatio(data, h, d)
+    return if (r > 0f) color.copy(alpha = 0.25f + 0.75f * r) else empty
 }

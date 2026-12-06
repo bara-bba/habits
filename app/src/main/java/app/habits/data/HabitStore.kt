@@ -69,7 +69,7 @@ object HabitStore {
         val c = _data.value.count(id, date)
         when (h.type) {
             HabitType.CHECK -> setCount(context, id, date, if (c > 0) 0 else 1)
-            HabitType.COUNT -> setCount(context, id, date, c + 1)
+            HabitType.COUNT, HabitType.LIMIT -> setCount(context, id, date, c + 1)
         }
     }
 

@@ -4,7 +4,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.time.LocalDate
 
-enum class HabitType { CHECK, COUNT }
+/** CHECK = yes/no, COUNT = reach N a day, LIMIT = cut down (log each one, stay under a shrinking budget). */
+enum class HabitType { CHECK, COUNT, LIMIT }
 
 data class Habit(
     val id: String,
@@ -22,7 +23,14 @@ data class Habit(
     val archived: Boolean,
     val createdAt: LocalDate,
     val order: Int,
+    /** LIMIT: where you started, per day (e.g. 20 cigarettes). */
+    val baseline: Double = 0.0,
+    /** LIMIT: relative cut per week, in percent (1.0 = 1% less each week). */
+    val reducePct: Double = 1.0,
+    /** LIMIT: Monday of the week the plan started. */
+    val planStart: LocalDate = createdAt,
 ) {
+    val isLimit: Boolean get() = type == HabitType.LIMIT
     val isDaily: Boolean get() = timesPerWeek >= 7
     val target: Int get() = if (type == HabitType.CHECK) 1 else dailyTarget.coerceAtLeast(1)
 
@@ -31,6 +39,7 @@ data class Habit(
         .put("type", type.name).put("target", dailyTarget).put("perWeek", timesPerWeek)
         .put("reminder", reminder ?: JSONObject.NULL).put("archived", archived)
         .put("created", createdAt.toString()).put("order", order)
+        .put("baseline", baseline).put("reducePct", reducePct).put("planStart", planStart.toString())
 
     companion object {
         fun fromJson(o: JSONObject) = Habit(
@@ -45,6 +54,10 @@ data class Habit(
             archived = o.optBoolean("archived"),
             createdAt = runCatching { LocalDate.parse(o.getString("created")) }.getOrDefault(LocalDate.now()),
             order = o.optInt("order"),
+            baseline = o.optDouble("baseline", 0.0),
+            reducePct = o.optDouble("reducePct", 1.0),
+            planStart = runCatching { LocalDate.parse(o.getString("planStart")) }
+                .getOrElse { runCatching { LocalDate.parse(o.getString("created")) }.getOrDefault(LocalDate.now()) },
         )
     }
 }

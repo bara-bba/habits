@@ -87,11 +87,28 @@ fun DetailScreen(id: String, onBack: () -> Unit, onEdit: () -> Unit) {
 
             val cur = Stats.currentStreak(data, h, today)
             val best = Stats.bestStreak(data, h, today)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                StatCard("Streak", "$cur", Stats.streakUnit(h, cur), Modifier.weight(1f))
-                StatCard("Best", "$best", Stats.streakUnit(h, best), Modifier.weight(1f))
-                StatCard(if (h.isDaily) "30 days" else "4 weeks", "${(Stats.rate(data, h, today) * 100).roundToInt()}%", "on target", Modifier.weight(1f))
-                StatCard("Total", "${Stats.totalDone(data, h)}", "days", Modifier.weight(1f))
+            if (h.isLimit) {
+                val change = Stats.changeVsBaseline(data, h, today)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    StatCard("Today", "${data.count(h.id, today)}", "max ${Stats.dailyLimit(h, today)}", Modifier.weight(1f))
+                    StatCard("This week", "${Stats.weekTotal(data, h, today)}", "of ${Stats.weeklyBudget(h, today)}", Modifier.weight(1f))
+                    StatCard("Under limit", "$cur", Stats.streakUnit(h, cur), Modifier.weight(1f))
+                    StatCard("vs start", change?.let { "${if (it > 0) "+" else ""}${(it * 100).roundToInt()}%" } ?: "–",
+                        "per day", Modifier.weight(1f))
+                }
+                Spacer(Modifier.height(24.dp))
+                Text("Trend", style = MaterialTheme.typography.titleMedium)
+                Text("Weekly total (bars) against the shrinking budget (line).",
+                    style = MaterialTheme.typography.labelMedium, color = n.tertiary)
+                Spacer(Modifier.height(10.dp))
+                TrendChart(h, today, color)
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    StatCard("Streak", "$cur", Stats.streakUnit(h, cur), Modifier.weight(1f))
+                    StatCard("Best", "$best", Stats.streakUnit(h, best), Modifier.weight(1f))
+                    StatCard(if (h.isDaily) "30 days" else "4 weeks", "${(Stats.rate(data, h, today) * 100).roundToInt()}%", "on target", Modifier.weight(1f))
+                    StatCard("Total", "${Stats.totalDone(data, h)}", "days", Modifier.weight(1f))
+                }
             }
 
             Spacer(Modifier.height(24.dp))
@@ -116,7 +133,7 @@ fun DetailScreen(id: String, onBack: () -> Unit, onEdit: () -> Unit) {
             text = {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center, modifier = Modifier.fillMaxWidth()) {
                     IconButton(onClick = { if (c > 0) c-- }) { Icon(Icons.Outlined.Remove, "Less") }
-                    Text("$c / ${h.target}", style = MaterialTheme.typography.headlineLarge, modifier = Modifier.padding(horizontal = 16.dp))
+                    Text("$c / ${if (h.isLimit) Stats.dailyLimit(h, d) else h.target}", style = MaterialTheme.typography.headlineLarge, modifier = Modifier.padding(horizontal = 16.dp))
                     IconButton(onClick = { c++ }) { Icon(Icons.Outlined.Add, "More") }
                 }
             },
@@ -127,6 +144,10 @@ fun DetailScreen(id: String, onBack: () -> Unit, onEdit: () -> Unit) {
 }
 
 fun describe(h: Habit): String {
+    if (h.isLimit) {
+        val pct = if (h.reducePct % 1.0 == 0.0) "${h.reducePct.toInt()}" else "${h.reducePct}"
+        return "Cut down from ${h.baseline.roundToInt()}/day, $pct% less every week"
+    }
     val what = if (h.type == HabitType.COUNT) "${h.target}× a day" else "Yes / no"
     val freq = if (h.isDaily) "every day" else "${h.timesPerWeek} days a week"
     val rem = h.reminder?.let { " · reminder $it" } ?: ""
@@ -175,16 +196,9 @@ private fun Heatmap(h: Habit, today: LocalDate, color: androidx.compose.ui.graph
                     (0..6).forEach { dow ->
                         val d = weekStart.plusDays(dow.toLong())
                         val future = d.isAfter(today)
-                        val r = Stats.dayRatio(data, h, d)
                         Box(
                             Modifier.size(cell).clip(RoundedCornerShape(3.dp))
-                                .background(
-                                    when {
-                                        future -> androidx.compose.ui.graphics.Color.Transparent
-                                        r > 0f -> color.copy(alpha = 0.25f + 0.75f * r)
-                                        else -> n.hover
-                                    },
-                                )
+                                .background(if (future) androidx.compose.ui.graphics.Color.Transparent else dayColor(data, h, d, color, n.hover))
                                 .then(if (d == today) Modifier.border(1.5.dp, n.text, RoundedCornerShape(3.dp)) else Modifier)
                                 .then(if (!future) Modifier.clickable { onDay(d) } else Modifier),
                         )
@@ -194,4 +208,40 @@ private fun Heatmap(h: Habit, today: LocalDate, color: androidx.compose.ui.graph
         }
     }
     HorizontalDivider(color = androidx.compose.ui.graphics.Color.Transparent)
+}
+
+/** Last 12 weeks: bars = weekly total, step line = budget. Over budget bars are red. */
+@Composable
+private fun TrendChart(h: Habit, today: LocalDate, color: androidx.compose.ui.graphics.Color) {
+    val data by HabitStore.data.collectAsState()
+    val n = LocalNeutrals.current
+    val weeks = (11 downTo 0).map { Stats.weekStart(today).minusWeeks(it.toLong()) }
+    val totals = weeks.map { Stats.weekTotal(data, h, it) }
+    val budgets = weeks.map { if (it.isBefore(Stats.weekStart(h.planStart))) null else Stats.weeklyBudget(h, it) }
+    val max = (totals + budgets.filterNotNull()).maxOrNull()?.coerceAtLeast(1) ?: 1
+    val lineColor = n.text
+    androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(140.dp)) {
+        val slot = size.width / weeks.size
+        val barW = slot * 0.6f
+        fun y(v: Int) = size.height - (v.toFloat() / max) * size.height * 0.92f
+        weeks.indices.forEach { i ->
+            val x = i * slot + (slot - barW) / 2
+            val over = budgets[i]?.let { totals[i] > it } ?: false
+            drawRoundRect(
+                color = if (over) DangerRed else color.copy(alpha = if (i == weeks.lastIndex) 1f else 0.55f),
+                topLeft = androidx.compose.ui.geometry.Offset(x, y(totals[i])),
+                size = androidx.compose.ui.geometry.Size(barW, size.height - y(totals[i])),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(4f, 4f),
+            )
+            budgets[i]?.let { b ->
+                drawLine(lineColor, androidx.compose.ui.geometry.Offset(i * slot, y(b)),
+                    androidx.compose.ui.geometry.Offset((i + 1) * slot, y(b)), strokeWidth = 4f)
+            }
+        }
+    }
+    Row(Modifier.fillMaxWidth()) {
+        Text(weeks.first().format(DateTimeFormatter.ofPattern("d MMM", Locale.getDefault())),
+            fontSize = 10.sp, color = n.tertiary, modifier = Modifier.weight(1f))
+        Text("this week", fontSize = 10.sp, color = n.tertiary)
+    }
 }

@@ -42,6 +42,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,6 +56,9 @@ import androidx.compose.ui.unit.dp
 import app.habits.data.HabitColors
 import app.habits.data.HabitStore
 import app.habits.data.HabitType
+import app.habits.data.Stats
+import java.time.LocalDate
+import kotlin.math.roundToInt
 import app.habits.reminder.Reminders
 
 private val Suggestions = listOf("💧", "🏃", "📚", "🧘", "💪", "🥗", "😴", "🎧", "✍️", "🚭", "🦷", "🌱")
@@ -122,15 +126,27 @@ fun EditScreen(id: String?, onDone: () -> Unit, onDeleted: () -> Unit) {
 
             Section("Type") {
                 Segmented(
-                    listOf("Yes / no", "Count"),
-                    if (h.type == HabitType.CHECK) 0 else 1,
-                ) { i -> h = if (i == 0) h.copy(type = HabitType.CHECK, dailyTarget = 1) else h.copy(type = HabitType.COUNT, dailyTarget = maxOf(h.dailyTarget, 2)) }
-                if (h.type == HabitType.COUNT) {
-                    Stepper("Times per day", h.dailyTarget, 1..100) { v -> h = h.copy(dailyTarget = v) }
+                    listOf("Yes / no", "Count", "Reduce"),
+                    when (h.type) { HabitType.CHECK -> 0; HabitType.COUNT -> 1; HabitType.LIMIT -> 2 },
+                ) { i ->
+                    h = when (i) {
+                        0 -> h.copy(type = HabitType.CHECK, dailyTarget = 1)
+                        1 -> h.copy(type = HabitType.COUNT, dailyTarget = maxOf(h.dailyTarget, 2))
+                        else -> h.copy(
+                            type = HabitType.LIMIT, dailyTarget = 1, timesPerWeek = 7, reminder = null,
+                            baseline = if (h.baseline > 0) h.baseline else 10.0,
+                            planStart = if (h.isLimit) h.planStart else Stats.weekStart(LocalDate.now()),
+                        )
+                    }
+                }
+                when (h.type) {
+                    HabitType.COUNT -> Stepper("Times per day", h.dailyTarget, 1..100) { v -> h = h.copy(dailyTarget = v) }
+                    HabitType.LIMIT -> ReducePlan(h) { h = it }
+                    HabitType.CHECK -> Unit
                 }
             }
 
-            Section("How often") {
+            if (!h.isLimit) Section("How often") {
                 Segmented(listOf("Every day", "Days per week"), if (h.isDaily) 0 else 1) { i ->
                     h = h.copy(timesPerWeek = if (i == 0) 7 else if (h.isDaily) 3 else h.timesPerWeek)
                 }
@@ -139,7 +155,7 @@ fun EditScreen(id: String?, onDone: () -> Unit, onDeleted: () -> Unit) {
                 }
             }
 
-            Section("Reminder") {
+            if (!h.isLimit) Section("Reminder") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         h.reminder?.let { "Every day at $it, only if not done yet" } ?: "Off",
@@ -227,5 +243,52 @@ private fun Stepper(label: String, value: Int, range: IntRange, onChange: (Int) 
         IconButton(onClick = { if (value > range.first) onChange(value - 1) }) { Icon(Icons.Outlined.Remove, "Less") }
         Text("$value", style = MaterialTheme.typography.titleLarge, modifier = Modifier.width(44.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
         IconButton(onClick = { if (value < range.last) onChange(value + 1) }) { Icon(Icons.Outlined.Add, "More") }
+    }
+}
+
+/** Reduce habit setup: starting amount, weekly cut, and what that means over time. */
+@Composable
+private fun ReducePlan(h: app.habits.data.Habit, onChange: (app.habits.data.Habit) -> Unit) {
+    val n = LocalNeutrals.current
+    val data by HabitStore.data.collectAsState()
+    val today = LocalDate.now()
+    Text("Log each one with +1. Every week the budget shrinks a little.",
+        style = MaterialTheme.typography.bodyMedium, color = n.secondary)
+    Stepper("Now, per day", h.baseline.roundToInt().coerceAtLeast(1), 1..500) { v -> onChange(h.copy(baseline = v.toDouble())) }
+    val avg = Stats.recentAverage(data, h, today)
+    if (avg > 0) {
+        TextButton(onClick = { onChange(h.copy(baseline = (avg * 10).roundToInt() / 10.0)) }) {
+            Text("Use my last 7 days (%.1f/day)".format(avg))
+        }
+    }
+    Text("Cut per week", style = MaterialTheme.typography.bodyMedium, color = n.secondary)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf(0.5, 1.0, 2.0, 5.0, 10.0).forEach { p ->
+            val sel = h.reducePct == p
+            Box(
+                Modifier.clip(RoundedCornerShape(8.dp))
+                    .background(if (sel) MaterialTheme.colorScheme.primary else n.hover)
+                    .clickable { onChange(h.copy(reducePct = p)) }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+                Text((if (p % 1.0 == 0.0) "${p.toInt()}" else "$p") + "%",
+                    color = if (sel) MaterialTheme.colorScheme.onPrimary else n.text,
+                    style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+    // Preview: weekly budget now and later.
+    val preview = listOf(0, 4, 12, 26, 52).joinToString("  →  ") { w ->
+        val b = kotlin.math.floor(h.baseline * 7 * Math.pow(1 - h.reducePct / 100.0, w.toDouble())).toInt()
+        if (w == 0) "$b now" else "$b in ${if (w < 52) "${w}w" else "1y"}"
+    }
+    Text("Per week: $preview", style = MaterialTheme.typography.labelMedium, color = n.tertiary)
+    if (Stats.planWeek(h, today) > 0) {
+        OutlinedButton(
+            onClick = { onChange(h.copy(planStart = Stats.weekStart(today), baseline = if (avg > 0) (avg * 10).roundToInt() / 10.0 else h.baseline)) },
+            shape = RoundedCornerShape(8.dp),
+        ) { Text("Restart plan from this week") }
+        Text("Plan week ${Stats.planWeek(h, today) + 1} · this week's budget ${Stats.weeklyBudget(h, today)}",
+            style = MaterialTheme.typography.labelMedium, color = n.tertiary)
     }
 }
