@@ -111,6 +111,20 @@ fun DetailScreen(id: String, onBack: () -> Unit, onEdit: () -> Unit) {
                 }
             }
 
+            if (h.hasPrice) {
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    if (h.isLimit) {
+                        StatCard("Saved", Stats.formatMoney(data, Stats.moneySaved(data, h, today)), "since start", Modifier.weight(1f))
+                        StatCard("Spent", Stats.formatMoney(data, Stats.moneyThisWeek(data, h, today)), "this week", Modifier.weight(1f))
+                        StatCard("Spent", Stats.formatMoney(data, Stats.moneyThisMonth(data, h, today)), "this month", Modifier.weight(1f))
+                    } else {
+                        StatCard("Value", Stats.formatMoney(data, Stats.moneyThisWeek(data, h, today)), "this week", Modifier.weight(1f))
+                        StatCard("Value", Stats.formatMoney(data, Stats.moneyThisMonth(data, h, today)), "this month", Modifier.weight(1f))
+                        StatCard("Value", Stats.formatMoney(data, Stats.moneyTotal(data, h)), "all time", Modifier.weight(1f))
+                    }
+                }
+            }
             Spacer(Modifier.height(24.dp))
             Text("History", style = MaterialTheme.typography.titleMedium)
             Text(
@@ -161,7 +175,7 @@ private fun StatCard(label: String, value: String, unit: String, modifier: Modif
         modifier.border(1.dp, n.divider, RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 10.dp),
     ) {
         Text(label, style = MaterialTheme.typography.labelMedium, color = n.secondary)
-        Text(value, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Text(value, fontSize = if (value.length > 6) 16.sp else 22.sp, fontWeight = FontWeight.Bold, maxLines = 1)
         Text(unit, style = MaterialTheme.typography.labelMedium, color = n.tertiary)
     }
 }

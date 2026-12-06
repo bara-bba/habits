@@ -29,7 +29,13 @@ data class Habit(
     val reducePct: Double = 1.0,
     /** LIMIT: Monday of the week the plan started. */
     val planStart: LocalDate = createdAt,
+    /** Optional money: [price] buys [priceUnits] units (e.g. €6 for 20 cigarettes). 0 = off. */
+    val price: Double = 0.0,
+    val priceUnits: Int = 1,
 ) {
+    val hasPrice: Boolean get() = price > 0
+    /** Value of one logged unit (one cigarette, one check-off). */
+    val unitPrice: Double get() = if (price > 0) price / priceUnits.coerceAtLeast(1) else 0.0
     val isLimit: Boolean get() = type == HabitType.LIMIT
     val isDaily: Boolean get() = timesPerWeek >= 7
     val target: Int get() = if (type == HabitType.CHECK) 1 else dailyTarget.coerceAtLeast(1)
@@ -40,6 +46,7 @@ data class Habit(
         .put("reminder", reminder ?: JSONObject.NULL).put("archived", archived)
         .put("created", createdAt.toString()).put("order", order)
         .put("baseline", baseline).put("reducePct", reducePct).put("planStart", planStart.toString())
+        .put("price", price).put("priceUnits", priceUnits)
 
     companion object {
         fun fromJson(o: JSONObject) = Habit(
@@ -58,6 +65,8 @@ data class Habit(
             reducePct = o.optDouble("reducePct", 1.0),
             planStart = runCatching { LocalDate.parse(o.getString("planStart")) }
                 .getOrElse { runCatching { LocalDate.parse(o.getString("created")) }.getOrDefault(LocalDate.now()) },
+            price = o.optDouble("price", 0.0).takeUnless { it.isNaN() } ?: 0.0,
+            priceUnits = o.optInt("priceUnits", 1),
         )
     }
 }
@@ -66,6 +75,8 @@ data class Habit(
 data class HabitData(
     val habits: List<Habit> = emptyList(),
     val log: Map<String, Map<LocalDate, Int>> = emptyMap(),
+    /** Currency symbol for money values. */
+    val currency: String = "€",
 ) {
     val active: List<Habit> get() = habits.filterNot { it.archived }.sortedBy { it.order }
 
@@ -80,6 +91,7 @@ data class HabitData(
         }
         return JSONObject()
             .put("version", 1)
+            .put("currency", currency)
             .put("habits", JSONArray(habits.map { it.toJson() }))
             .put("log", logJson)
     }
@@ -95,7 +107,7 @@ data class HabitData(
                     runCatching { LocalDate.parse(k) to d.getInt(k) }.getOrNull()
                 }.toMap()
             }
-            return HabitData(habits, log)
+            return HabitData(habits, log, o.optString("currency", "€").ifBlank { "€" })
         }
     }
 }

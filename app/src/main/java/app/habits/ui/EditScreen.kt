@@ -146,6 +146,10 @@ fun EditScreen(id: String?, onDone: () -> Unit, onDeleted: () -> Unit) {
                 }
             }
 
+            Section("Money (optional)") {
+                MoneyEditor(h) { h = it }
+            }
+
             if (!h.isLimit) Section("How often") {
                 Segmented(listOf("Every day", "Days per week"), if (h.isDaily) 0 else 1) { i ->
                     h = h.copy(timesPerWeek = if (i == 0) 7 else if (h.isDaily) 3 else h.timesPerWeek)
@@ -290,5 +294,63 @@ private fun ReducePlan(h: app.habits.data.Habit, onChange: (app.habits.data.Habi
         ) { Text("Restart plan from this week") }
         Text("Plan week ${Stats.planWeek(h, today) + 1} · this week's budget ${Stats.weeklyBudget(h, today)}",
             style = MaterialTheme.typography.labelMedium, color = n.tertiary)
+    }
+}
+
+/** Price for [priceUnits] units, e.g. €6.00 for 20 cigarettes. */
+@Composable
+private fun MoneyEditor(h: app.habits.data.Habit, onChange: (app.habits.data.Habit) -> Unit) {
+    val n = LocalNeutrals.current
+    val data by HabitStore.data.collectAsState()
+    var on by remember(h.id) { mutableStateOf(h.hasPrice) }
+    var text by remember(h.id) { mutableStateOf(if (h.hasPrice) "%.2f".format(h.price) else "") }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            when (h.type) {
+                HabitType.LIMIT -> "Track money spent and saved"
+                HabitType.COUNT -> "What each one is worth or saves"
+                HabitType.CHECK -> "What each day done is worth or saves"
+            },
+            style = MaterialTheme.typography.bodyMedium, color = n.secondary, modifier = Modifier.weight(1f),
+        )
+        Switch(checked = on, onCheckedChange = { v ->
+            on = v
+            if (!v) { text = ""; onChange(h.copy(price = 0.0)) }
+            else if (h.isLimit && h.priceUnits == 1) onChange(h.copy(priceUnits = 20))
+        })
+    }
+    if (on) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { v ->
+                    text = v.filter { it.isDigit() || it == '.' || it == ',' }.take(8)
+                    onChange(h.copy(price = text.replace(',', '.').toDoubleOrNull() ?: 0.0))
+                },
+                label = { Text("Price (${data.currency})") },
+                singleLine = true,
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal,
+                ),
+                modifier = Modifier.width(130.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text("for", color = n.secondary)
+            IconButton(onClick = { if (h.priceUnits > 1) onChange(h.copy(priceUnits = h.priceUnits - 1)) }) {
+                Icon(Icons.Outlined.Remove, "Fewer")
+            }
+            Text("${h.priceUnits}", style = MaterialTheme.typography.titleLarge)
+            IconButton(onClick = { if (h.priceUnits < 500) onChange(h.copy(priceUnits = h.priceUnits + 1)) }) {
+                Icon(Icons.Outlined.Add, "More")
+            }
+        }
+        if (h.hasPrice) {
+            Text(
+                "= ${Stats.formatMoney(data, h.unitPrice)} each" + if (h.isLimit) {
+                    " · at your start level that's ${Stats.formatMoney(data, h.unitPrice * h.baseline * 30)} a month"
+                } else "",
+                style = MaterialTheme.typography.labelMedium, color = n.tertiary,
+            )
+        }
     }
 }

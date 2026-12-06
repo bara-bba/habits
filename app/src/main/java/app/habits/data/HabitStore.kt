@@ -115,6 +115,8 @@ object HabitStore {
         d.copy(habits = swapped)
     }
 
+    fun setCurrency(context: Context, symbol: String) = update(context) { it.copy(currency = symbol) }
+
     // --- Backup --------------------------------------------------------------
 
     fun exportJson(): String = _data.value.toJson().toString(2)

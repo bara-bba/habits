@@ -2,6 +2,7 @@ package app.habits.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -61,6 +62,25 @@ fun SettingsScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
             }
             Item("Import backup", "Replace everything on this phone with a backup file.") {
                 importer.launch(arrayOf("application/json", "text/plain", "*/*"))
+            }
+            HorizontalDivider(color = n.divider)
+            Column(Modifier.padding(20.dp)) {
+                Text("Currency", style = MaterialTheme.typography.titleMedium)
+                Text("Used for habits with a price.", style = MaterialTheme.typography.bodyMedium, color = n.secondary)
+                Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(top = 8.dp)) {
+                    listOf("€", "$", "£", "CHF ", "kr ").forEach { c ->
+                        val sel = data.currency == c
+                        androidx.compose.foundation.layout.Box(
+                            Modifier.background(
+                                if (sel) MaterialTheme.colorScheme.primary else n.hover,
+                                androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
+                            ).clickable { HabitStore.setCurrency(ctx, c) }.padding(horizontal = 14.dp, vertical = 8.dp),
+                        ) {
+                            Text(c.trim(), color = if (sel) MaterialTheme.colorScheme.onPrimary else n.text)
+                        }
+                    }
+                }
             }
             HorizontalDivider(color = n.divider)
             Column(Modifier.padding(20.dp)) {

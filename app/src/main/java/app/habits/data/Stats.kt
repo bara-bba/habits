@@ -129,6 +129,48 @@ object Stats {
         return got.toFloat() / (weeks.size * h.timesPerWeek)
     }
 
+    // --- Money -----------------------------------------------------------------
+
+    /** Units that carry value on a day: logged count for counts/reduce, 1 per done day for yes/no. */
+    private fun units(data: HabitData, h: Habit, d: LocalDate): Int =
+        if (h.type == HabitType.CHECK) (if (isDone(data, h, d)) 1 else 0) else data.count(h.id, d)
+
+    /** Money over [from]..[to] inclusive (spent for reduce habits, value for the others). */
+    fun money(data: HabitData, h: Habit, from: LocalDate, to: LocalDate): Double {
+        if (!h.hasPrice || to.isBefore(from)) return 0.0
+        var d = from; var units = 0
+        while (!d.isAfter(to)) { units += units(data, h, d); d = d.plusDays(1) }
+        return units * h.unitPrice
+    }
+
+    fun moneyThisWeek(data: HabitData, h: Habit, today: LocalDate = today()) = money(data, h, weekStart(today), today)
+    fun moneyThisMonth(data: HabitData, h: Habit, today: LocalDate = today()) = money(data, h, today.withDayOfMonth(1), today)
+
+    fun moneyTotal(data: HabitData, h: Habit): Double {
+        if (!h.hasPrice) return 0.0
+        val days = data.log[h.id] ?: return 0.0
+        val units = if (h.type == HabitType.CHECK) days.count { it.value >= h.target } else days.values.sum()
+        return units * h.unitPrice
+    }
+
+    /** Reduce habits: money not spent compared with the starting level, over completed days of the plan. */
+    fun moneySaved(data: HabitData, h: Habit, today: LocalDate = today()): Double {
+        if (!h.isLimit || !h.hasPrice) return 0.0
+        val yesterday = today.minusDays(1)
+        if (yesterday.isBefore(h.planStart)) return 0.0
+        val days = ChronoUnit.DAYS.between(h.planStart, today).toInt()
+        val actual = (0 until days).sumOf { data.count(h.id, h.planStart.plusDays(it.toLong())) }
+        return (h.baseline * days - actual) * h.unitPrice
+    }
+
+    fun formatMoney(data: HabitData, v: Double): String {
+        val nf = java.text.NumberFormat.getNumberInstance().apply {
+            minimumFractionDigits = if (kotlin.math.abs(v) >= 100) 0 else 2
+            maximumFractionDigits = if (kotlin.math.abs(v) >= 100) 0 else 2
+        }
+        return (if (v < 0) "−" else "") + data.currency + nf.format(kotlin.math.abs(v))
+    }
+
     fun totalDone(data: HabitData, h: Habit): Int = data.log[h.id]?.count { it.value >= h.target } ?: 0
 
     fun streakUnit(h: Habit, n: Int) =
@@ -137,7 +179,9 @@ object Stats {
     /** Short status line, e.g. "🔥 5 days" or "2 of 3 this week". */
     fun subtitle(data: HabitData, h: Habit, today: LocalDate = today()): String {
         if (h.isLimit) {
-            return "${weekTotal(data, h, today)} of ${weeklyBudget(h, today)} this week · max ${dailyLimit(h, today)}/day"
+            val base = "${weekTotal(data, h, today)} of ${weeklyBudget(h, today)} this week · max ${dailyLimit(h, today)}/day"
+            val saved = moneySaved(data, h, today)
+            return if (h.hasPrice && saved > 0) "$base · ${formatMoney(data, saved)} saved" else base
         }
         val streak = currentStreak(data, h, today)
         val goal = if (h.isDaily) null else "${weekDone(data, h, today)} of ${h.timesPerWeek} this week"
