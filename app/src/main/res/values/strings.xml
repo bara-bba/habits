@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Habits</string>
+    <string name="widget_today">Today\'s habits</string>
+    <string name="widget_today_desc">All of today\'s habits. Tap one to check it off.</string>
+    <string name="widget_habit">Habit button</string>
+    <string name="widget_habit_desc">One habit as a big tap button, with its streak.</string>
+</resources>

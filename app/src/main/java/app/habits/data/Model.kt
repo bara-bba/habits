@@ -1,0 +1,94 @@
+package app.habits.data
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.LocalDate
+
+enum class HabitType { CHECK, COUNT }
+
+data class Habit(
+    val id: String,
+    val name: String,
+    /** One emoji shown in lists and widgets (may be empty). */
+    val emoji: String,
+    val colorIndex: Int,
+    val type: HabitType,
+    /** How many per day counts as done. Always 1 for CHECK. */
+    val dailyTarget: Int,
+    /** 7 = every day; fewer = "N days a week". */
+    val timesPerWeek: Int,
+    /** "HH:mm" or null. */
+    val reminder: String?,
+    val archived: Boolean,
+    val createdAt: LocalDate,
+    val order: Int,
+) {
+    val isDaily: Boolean get() = timesPerWeek >= 7
+    val target: Int get() = if (type == HabitType.CHECK) 1 else dailyTarget.coerceAtLeast(1)
+
+    fun toJson(): JSONObject = JSONObject()
+        .put("id", id).put("name", name).put("emoji", emoji).put("color", colorIndex)
+        .put("type", type.name).put("target", dailyTarget).put("perWeek", timesPerWeek)
+        .put("reminder", reminder ?: JSONObject.NULL).put("archived", archived)
+        .put("created", createdAt.toString()).put("order", order)
+
+    companion object {
+        fun fromJson(o: JSONObject) = Habit(
+            id = o.getString("id"),
+            name = o.getString("name"),
+            emoji = o.optString("emoji"),
+            colorIndex = o.optInt("color"),
+            type = runCatching { HabitType.valueOf(o.getString("type")) }.getOrDefault(HabitType.CHECK),
+            dailyTarget = o.optInt("target", 1),
+            timesPerWeek = o.optInt("perWeek", 7),
+            reminder = if (o.isNull("reminder")) null else o.optString("reminder").ifBlank { null },
+            archived = o.optBoolean("archived"),
+            createdAt = runCatching { LocalDate.parse(o.getString("created")) }.getOrDefault(LocalDate.now()),
+            order = o.optInt("order"),
+        )
+    }
+}
+
+/** Everything the app stores. log: habitId → (date → count). */
+data class HabitData(
+    val habits: List<Habit> = emptyList(),
+    val log: Map<String, Map<LocalDate, Int>> = emptyMap(),
+) {
+    val active: List<Habit> get() = habits.filterNot { it.archived }.sortedBy { it.order }
+
+    fun count(habitId: String, date: LocalDate): Int = log[habitId]?.get(date) ?: 0
+
+    fun toJson(): JSONObject {
+        val logJson = JSONObject()
+        log.forEach { (id, days) ->
+            val d = JSONObject()
+            days.forEach { (date, n) -> if (n > 0) d.put(date.toString(), n) }
+            logJson.put(id, d)
+        }
+        return JSONObject()
+            .put("version", 1)
+            .put("habits", JSONArray(habits.map { it.toJson() }))
+            .put("log", logJson)
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject): HabitData {
+            val arr = o.optJSONArray("habits") ?: JSONArray()
+            val habits = (0 until arr.length()).map { Habit.fromJson(arr.getJSONObject(it)) }
+            val logJson = o.optJSONObject("log") ?: JSONObject()
+            val log = logJson.keys().asSequence().associateWith { id ->
+                val d = logJson.getJSONObject(id)
+                d.keys().asSequence().mapNotNull { k ->
+                    runCatching { LocalDate.parse(k) to d.getInt(k) }.getOrNull()
+                }.toMap()
+            }
+            return HabitData(habits, log)
+        }
+    }
+}
+
+/** Notion-style accent colors (ARGB), same palette as Maily. */
+val HabitColors = longArrayOf(
+    0xFF2383E2, 0xFFE03E3E, 0xFF0F7B6C, 0xFFD9730D,
+    0xFF9065B0, 0xFFC14C8A, 0xFF64473A, 0xFFDFAB01,
+)

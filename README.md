@@ -1,0 +1,21 @@
+# Habits
+
+A minimal, Notion-style habit tracker for Android (Kotlin + Jetpack Compose), a sibling of [Maily](https://github.com/bara-bba/maily).
+
+- **Habit types**: yes/no or counts (e.g. 8 glasses of water), every day or N days a week.
+- **Today** screen: one tap to check off, tap the counter for +1 (long-press for −1), last 7 days next to every habit.
+- **Detail**: current and best streak, 30-day on-target rate, and a 20-week history grid. Tap any past day to fix it.
+- **Widgets**:
+  - *Today's habits*: all habits, tap one to check it off right from the home screen.
+  - *Habit button*: one habit as a 1×1 tap button with its streak (pick the habit when you add it).
+- **Reminders** at a time you choose, only when the habit still needs doing, with a **Done / +1** button in the notification.
+- **Backup**: export and import a JSON file (Settings).
+
+All data stays on the phone.
+
+## Install
+Obtainium → Add App → `https://github.com/bara-bba/habits`.
+
+## Signing
+Release builds use the same `SIGNING_KEYSTORE_B64`, `SIGNING_PASSWORD` and `SIGNING_ALIAS` repo secrets as Maily.
+Without them the build is signed with a throwaway debug key, and Obtainium updates will fail.
