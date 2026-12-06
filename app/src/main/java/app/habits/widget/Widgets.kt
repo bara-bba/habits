@@ -1,6 +1,21 @@
 package app.habits.widget
 
 import android.appwidget.AppWidgetManager
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import androidx.compose.ui.graphics.toArgb
+import androidx.glance.Image
+import androidx.glance.ImageProvider
+import androidx.glance.LocalSize
+import androidx.glance.layout.ContentScale
+import androidx.glance.layout.size
+import androidx.glance.layout.width
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -97,37 +112,107 @@ object Widgets {
 
 val HabitIdKey = ActionParameters.Key<String>("habitId")
 
-/** Widget tap: yes/no toggles, counts +1. */
+/**
+ * Tap animation for widgets: a few quick frames where the ring sweeps from the old value
+ * to the new one and the center shows "+1" / "✓", then it settles.
+ */
+object WidgetAnim {
+    const val FRAMES = 6
+    data class Frame(val from: Float, val to: Float, val frame: Int, val label: String)
+
+    val state = MutableStateFlow<Map<String, Frame>>(emptyMap())
+
+    suspend fun play(id: String, from: Float, to: Float, label: String) {
+        for (f in 1..FRAMES) {
+            state.update { it + (id to Frame(from, to, f, label)) }
+            delay(40)
+        }
+        delay(450)
+        state.update { it - id }
+    }
+}
+
+/** Ring progress 0..1 for today (Reduce: share of the daily limit used). */
+private fun ringRatio(data: HabitData, h: Habit, today: LocalDate): Float = when {
+    h.isLimit -> {
+        val limit = Stats.dailyLimit(h, today)
+        if (limit <= 0) (if (data.count(h.id, today) > 0) 1f else 0f)
+        else (data.count(h.id, today).toFloat() / limit).coerceIn(0f, 1f)
+    }
+    h.type == HabitType.CHECK -> if (Stats.isDone(data, h, today)) 1f else 0f
+    else -> Stats.dayRatio(data, h, today)
+}
+
+/** Widget tap: yes/no toggles, counts and reduce habits +1, with a short animation. */
 class TapHabitAction : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
         val id = parameters[HabitIdKey] ?: return
         HabitStore.init(context)
+        val h = HabitStore.habit(id) ?: return
+        val today = LocalDate.now()
+        val before = ringRatio(HabitStore.data.value, h, today)
         HabitStore.tap(context, id)
+        val data = HabitStore.data.value
+        val label = when (h.type) {
+            HabitType.CHECK -> if (Stats.isDone(data, h, today)) "✓" else "↺"
+            else -> "+1"
+        }
+        WidgetAnim.play(id, before, ringRatio(data, h, today), label)
     }
 }
 
 // Widget colors (light / dark), Notion-like.
-private val wBg = ColorProvider(day = Color(0xFFFFFFFF), night = Color(0xFF202020))
-private val wText = ColorProvider(day = Color(0xFF37352F), night = Color(0xFFE6E6E5))
+private val wBg = ColorProvider(day = Color(0xFFFFFFFF), night = Color(0xFF1B1B1B))
+private val wText = ColorProvider(day = Color(0xFF37352F), night = Color(0xFFF2F2F2))
 private val wSecondary = ColorProvider(day = Color(0xFF787774), night = Color(0xFF9B9B9B))
-private val wTrack = ColorProvider(day = Color(0xFFF1F1EF), night = Color(0xFF2F2F2F))
+private val wTrack = ColorProvider(day = Color(0xFFF1F1EF), night = Color(0xFF2A2A2A))
+private val wRed = ColorProvider(day = Color(0xFFE03E3E), night = Color(0xFFE03E3E))
+private val wWhite = ColorProvider(day = Color.White, night = Color.White)
 
 private fun habitColor(h: Habit) = Color(HabitColors[h.colorIndex.mod(HabitColors.size)])
+private fun fixed(c: Color) = ColorProvider(day = c, night = c)
 
 private fun statusText(data: HabitData, h: Habit, today: LocalDate): String = when (h.type) {
     HabitType.COUNT -> "${data.count(h.id, today)}/${h.target}"
     HabitType.LIMIT -> "${data.count(h.id, today)}/${Stats.dailyLimit(h, today)}"
-    HabitType.CHECK -> if (Stats.isDone(data, h, today)) "✓" else "○"
+    HabitType.CHECK -> if (Stats.isDone(data, h, today)) "✓" else ""
 }
 
-private val wRed = ColorProvider(day = Color(0xFFE03E3E), night = Color(0xFFE03E3E))
-private val wWhite = ColorProvider(day = Color.White, night = Color.White)
+private fun isNight(ctx: Context) =
+    (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
 
-/** Row/tile background: build habits fill with their color when done; reduce habits turn red when over. */
-private fun fillFor(data: HabitData, h: Habit, today: LocalDate): GColorProvider? = when {
-    h.isLimit -> if (data.count(h.id, today) > Stats.dailyLimit(h, today)) wRed else null
-    Stats.isDone(data, h, today) -> ColorProvider(day = habitColor(h), night = habitColor(h))
-    else -> null
+/**
+ * The round button: background disc, track, progress arc, drawn as one bitmap so it's a
+ * perfect circle on every launcher (Glance can't draw arcs).
+ */
+private fun ringBitmap(sizePx: Int, ratio: Float, accent: Int, filled: Boolean, over: Boolean, night: Boolean): Bitmap {
+    val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+    val c = Canvas(bmp)
+    val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    val r = sizePx / 2f
+    // Disc
+    p.style = Paint.Style.FILL
+    p.color = when {
+        over -> 0xFFE03E3E.toInt()
+        filled -> accent
+        night -> 0xFF1B1B1B.toInt()
+        else -> 0xFFFFFFFF.toInt()
+    }
+    c.drawCircle(r, r, r, p)
+    // Track + arc
+    val stroke = sizePx * 0.075f
+    val inset = stroke / 2 + sizePx * 0.06f
+    val oval = RectF(inset, inset, sizePx - inset, sizePx - inset)
+    p.style = Paint.Style.STROKE
+    p.strokeWidth = stroke
+    p.strokeCap = Paint.Cap.ROUND
+    p.color = if (filled || over) 0x40FFFFFF else if (night) 0xFF333333.toInt() else 0xFFEDEDEB.toInt()
+    c.drawArc(oval, 0f, 360f, false, p)
+    if (ratio > 0f) {
+        p.color = if (filled || over) 0xFFFFFFFF.toInt() else accent
+        c.drawArc(oval, -90f, 360f * ratio.coerceIn(0f, 1f), false, p)
+    }
+    return bmp
 }
 
 // --- "Today" list widget -------------------------------------------------------
@@ -140,50 +225,59 @@ class TodayWidget : GlanceAppWidget() {
         provideContent {
             val data by HabitStore.data.collectAsState()
             val today by HabitStore.day.collectAsState()
-            TodayContent(data, today)
+            val anim by WidgetAnim.state.collectAsState()
+            TodayContent(data, today, anim)
         }
     }
 
     @androidx.compose.runtime.Composable
-    private fun TodayContent(data: HabitData, today: LocalDate) {
+    private fun TodayContent(data: HabitData, today: LocalDate, anim: Map<String, WidgetAnim.Frame>) {
         val habits = data.active
         val build = habits.filterNot { it.isLimit }
         val done = build.count { Stats.isDone(data, it, today) }
         Column(
-            GlanceModifier.gFillMaxSize().background(wBg).cornerRadius(20.dp).gPadding(12.dp),
+            GlanceModifier.gFillMaxSize().background(wBg).cornerRadius(28.dp).gPadding(horizontal = 12.dp, vertical = 12.dp),
         ) {
             GRow(
-                GlanceModifier.gFillMaxWidth().clickable(actionStartActivity<MainActivity>()).gPadding(bottom = 6.dp),
+                GlanceModifier.gFillMaxWidth().clickable(actionStartActivity<MainActivity>())
+                    .gPadding(start = 6.dp, end = 6.dp, bottom = 8.dp),
                 verticalAlignment = GAlignment.CenterVertically,
             ) {
-                Text("Today", style = TextStyle(color = wText, fontSize = 16.sp, fontWeight = FontWeight.Bold),
+                Text("Today", style = TextStyle(color = wText, fontSize = 17.sp, fontWeight = FontWeight.Bold),
                     modifier = GlanceModifier.defaultWeight())
-                Text("$done/${build.size}", style = TextStyle(color = wSecondary, fontSize = 13.sp))
+                Text(if (build.isEmpty()) "" else "$done/${build.size}", style = TextStyle(color = wSecondary, fontSize = 13.sp))
             }
             if (habits.isEmpty()) {
-                Text("Add habits in the app", style = TextStyle(color = wSecondary, fontSize = 13.sp))
+                Text("Add habits in the app", style = TextStyle(color = wSecondary, fontSize = 13.sp),
+                    modifier = GlanceModifier.gPadding(horizontal = 6.dp))
             } else {
                 GlanceLazyColumn {
                     glanceItems(habits, itemId = { it.id.hashCode().toLong() }) { h ->
-                        val fill = fillFor(data, h, today)
-                        GRow(
-                            GlanceModifier.gFillMaxWidth().gPadding(vertical = 3.dp)
-                                .clickable(actionRunCallback<TapHabitAction>(actionParametersOf(HabitIdKey to h.id))),
-                            verticalAlignment = GAlignment.CenterVertically,
-                        ) {
+                        val flash = anim[h.id]
+                        val over = h.isLimit && data.count(h.id, today) > Stats.dailyLimit(h, today)
+                        val filled = !h.isLimit && Stats.isDone(data, h, today)
+                        val accent = habitColor(h)
+                        val bg = when {
+                            over -> wRed
+                            flash != null -> fixed(accent.copy(alpha = 0.85f))
+                            filled -> fixed(accent)
+                            else -> wTrack
+                        }
+                        val fg = if (over || filled || flash != null) wWhite else wText
+                        Box(GlanceModifier.gFillMaxWidth().gPadding(vertical = 3.dp)) {
                             GRow(
-                                GlanceModifier.gFillMaxWidth().background(fill ?: wTrack)
-                                    .cornerRadius(10.dp).gPadding(horizontal = 10.dp, vertical = 8.dp),
+                                GlanceModifier.gFillMaxWidth().height(44.dp).background(bg).cornerRadius(22.dp)
+                                    .gPadding(horizontal = 14.dp)
+                                    .clickable(actionRunCallback<TapHabitAction>(actionParametersOf(HabitIdKey to h.id))),
                                 verticalAlignment = GAlignment.CenterVertically,
                             ) {
-                                val fg = if (fill != null) wWhite else wText
                                 Text(
                                     listOf(h.emoji, h.name).filter { it.isNotBlank() }.joinToString("  "),
                                     style = TextStyle(color = fg, fontSize = 14.sp, fontWeight = FontWeight.Medium),
                                     maxLines = 1,
                                     modifier = GlanceModifier.defaultWeight(),
                                 )
-                                Text(statusText(data, h, today),
+                                Text(flash?.label ?: statusText(data, h, today),
                                     style = TextStyle(color = fg, fontSize = 14.sp, fontWeight = FontWeight.Bold))
                             }
                         }
@@ -198,7 +292,7 @@ class TodayWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = TodayWidget()
 }
 
-// --- Single-habit widget ---------------------------------------------------------
+// --- Single-habit widget (round) -------------------------------------------------
 
 class HabitWidget : GlanceAppWidget() {
     override val sizeMode = SizeMode.Exact
@@ -209,11 +303,12 @@ class HabitWidget : GlanceAppWidget() {
         provideContent {
             val data by HabitStore.data.collectAsState()
             val today by HabitStore.day.collectAsState()
+            val anim by WidgetAnim.state.collectAsState()
             val habitId = Widgets.habitFor(context, appWidgetId)
             val h = habitId?.let { hid -> data.habits.firstOrNull { it.id == hid } }
             if (h == null) {
                 Box(
-                    GlanceModifier.gFillMaxSize().background(wBg).cornerRadius(20.dp)
+                    GlanceModifier.gFillMaxSize().background(wBg).cornerRadius(100.dp)
                         .clickable(actionStartActivity(
                             Intent(context, WidgetConfigActivity::class.java)
                                 .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
@@ -221,38 +316,55 @@ class HabitWidget : GlanceAppWidget() {
                         )),
                     contentAlignment = GAlignment.Center,
                 ) {
-                    Text("Tap to pick a habit", style = TextStyle(color = wSecondary, fontSize = 12.sp, textAlign = TextAlign.Center))
+                    Text("Pick a\nhabit", style = TextStyle(color = wSecondary, fontSize = 12.sp, textAlign = TextAlign.Center))
                 }
             } else {
-                SingleContent(data, h, today)
+                RoundContent(context, data, h, today, anim[h.id])
             }
         }
     }
 
     @androidx.compose.runtime.Composable
-    private fun SingleContent(data: HabitData, h: Habit, today: LocalDate) {
-        val isDone = Stats.isDone(data, h, today)
-        val fill = fillFor(data, h, today)
-        val fg = if (fill != null) wWhite else wText
-        val sub = if (fill != null) ColorProvider(day = Color(0xDDFFFFFF), night = Color(0xDDFFFFFF)) else wSecondary
-        val streak = Stats.currentStreak(data, h, today)
-        Column(
-            GlanceModifier.gFillMaxSize().background(fill ?: wBg).cornerRadius(20.dp).gPadding(8.dp)
+    private fun RoundContent(context: Context, data: HabitData, h: Habit, today: LocalDate, flash: WidgetAnim.Frame?) {
+        val size = LocalSize.current
+        val side = minOf(size.width, size.height)
+        val px = (side.value * context.resources.displayMetrics.density).toInt().coerceIn(96, 420)
+        val count = data.count(h.id, today)
+        val over = h.isLimit && count > Stats.dailyLimit(h, today)
+        val filled = !h.isLimit && Stats.isDone(data, h, today)
+        val ratio = flash?.let { it.from + (it.to - it.from) * it.frame / WidgetAnim.FRAMES } ?: ringRatio(data, h, today)
+        val bmp = ringBitmap(px, ratio, habitColor(h).toArgb(), filled, over, isNight(context))
+        val onDisc = if (filled || over) wWhite else wText
+        val subtle = if (filled || over) fixed(Color(0xCCFFFFFF)) else wSecondary
+
+        val big = when {
+            flash != null -> flash.label
+            h.type == HabitType.CHECK -> h.emoji.ifBlank { if (filled) "✓" else "○" }
+            else -> "$count"
+        }
+        val small = when (h.type) {
+            HabitType.CHECK -> h.name
+            HabitType.COUNT -> listOf(h.emoji, "/${h.target}").filter { it.isNotBlank() }.joinToString(" ")
+            HabitType.LIMIT -> listOf(h.emoji, "max ${Stats.dailyLimit(h, today)}").filter { it.isNotBlank() }.joinToString(" ")
+        }
+        Box(
+            GlanceModifier.gFillMaxSize()
                 .clickable(actionRunCallback<TapHabitAction>(actionParametersOf(HabitIdKey to h.id))),
-            horizontalAlignment = GAlignment.CenterHorizontally,
-            verticalAlignment = GAlignment.CenterVertically,
+            contentAlignment = GAlignment.Center,
         ) {
-            Text(h.emoji.ifBlank { if (h.isLimit) "${data.count(h.id, today)}" else if (isDone) "✓" else "○" }, style = TextStyle(color = fg, fontSize = 26.sp, textAlign = TextAlign.Center))
-            Text(h.name, maxLines = 1, style = TextStyle(color = fg, fontSize = 12.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center))
-            Spacer(GlanceModifier.height(2.dp))
-            val line = when {
-                h.isLimit -> "${data.count(h.id, today)} · max ${Stats.dailyLimit(h, today)}"
-                h.type == HabitType.COUNT -> "${data.count(h.id, today)}/${h.target}"
-                !h.isDaily -> "${Stats.weekDone(data, h, today)}/${h.timesPerWeek} wk"
-                streak > 0 -> "🔥 $streak"
-                else -> if (isDone) "Done" else "Tap"
+            Image(
+                provider = ImageProvider(bmp),
+                contentDescription = h.name,
+                modifier = GlanceModifier.size(side),
+                contentScale = ContentScale.Fit,
+            )
+            Column(horizontalAlignment = GAlignment.CenterHorizontally, verticalAlignment = GAlignment.CenterVertically) {
+                Text(big, maxLines = 1, style = TextStyle(color = onDisc, fontSize = (side.value * 0.30f).sp,
+                    fontWeight = FontWeight.Bold, textAlign = TextAlign.Center))
+                Text(small, maxLines = 1, style = TextStyle(color = subtle, fontSize = (side.value * 0.12f).coerceAtLeast(9f).sp,
+                    fontWeight = FontWeight.Medium, textAlign = TextAlign.Center),
+                    modifier = GlanceModifier.width(side * 0.7f))
             }
-            Text(line, style = TextStyle(color = sub, fontSize = 11.sp, textAlign = TextAlign.Center))
         }
     }
 }
